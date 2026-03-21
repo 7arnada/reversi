@@ -1,6 +1,7 @@
 <?php
 session_start();
 
+
 //リセット関数
 function reset_session() {
     $board = [];
@@ -23,21 +24,27 @@ function reset_session() {
 if(!isset($_SESSION["board"])){
     reset_session();
 }
-else{
-    $board = $_SESSION['board'];
+if(!isset($_SESSION["player"])){
+    $_SESSION["player"] = 1; // 黒からスタート
 }
+
+// 盤面とプレイヤーをセッションから取得
+$player = $_SESSION["player"];
+$board = $_SESSION['board'];
 
 // POST受信
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $x = $_POST['x'];
     $y = $_POST['y'];
 
-    $player = 1; // とりあえず黒固定
+    $player = $_SESSION["player"];// 現在のプレイヤーを取得
 
-    if ($board[$y][$x] === 0) {
+    if (canPlace($board, $x, $y, $player) ) {
         $board[$y][$x] = $player;
 
         reverseStones($board, $x, $y, $player);
+
+        $_SESSION["player"] = ($player === 1) ? 2 : 1; // 手番を交代
     }
 
     $_SESSION['board'] = $board;
@@ -81,7 +88,46 @@ function reverseStones(&$board, $x, $y, $player) {
         }
     }
 }
-// タスクの一括削除処理
+
+// 石を置けるかの判定関数
+function canPlace($board, $x, $y, $player) {
+    if ($board[$y][$x] !== 0) return false;
+
+    $directions = [
+        [-1, -1], [0, -1], [1, -1],
+        [-1,  0],          [1,  0],
+        [-1,  1], [0,  1], [1,  1],
+    ];
+
+    $opponent = ($player === 1) ? 2 : 1;
+
+    foreach ($directions as [$dx, $dy]) {
+        $nx = $x + $dx;
+        $ny = $y + $dy;
+        $foundOpponent = false;
+
+        while ($nx >= 0 && $nx < 8 && $ny >= 0 && $ny < 8) {
+
+            if ($board[$ny][$nx] === $opponent) {
+                $foundOpponent = true;
+            }
+            elseif ($board[$ny][$nx] === $player) {
+                if ($foundOpponent) return true;
+                break;
+            }
+            else {
+                break;
+            }
+
+            $nx += $dx;
+            $ny += $dy;
+        }
+    }
+
+    return false;
+}
+
+// 初期化処理
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete']) ){
     reset_session();
     header('Location: ' . $_SERVER['REQUEST_URI']);
@@ -118,6 +164,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete']) ){
         <?php endfor; ?>
     </table>
 
+    <p>
+        現在のターン：
+            <?php if ($_SESSION['player'] === 1): ?>
+                ⚫ 黒
+            <?php else: ?>
+                ⚪ 白
+            <?php endif; ?>
+    </p>
 <script src="../js/main.js"></script>
 
 </body>
