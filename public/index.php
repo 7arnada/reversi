@@ -1,9 +1,10 @@
 <?php
-session_start();
+$pdo = new PDO('mysql:host=localhost;dbname=reversi;charset=utf8', 'root', '');
 
-
-//リセット関数
-function reset_session() {
+// =====================
+// 初期盤面作成
+// =====================
+function createInitialBoard() {
     $board = [];
     for ($y = 0; $y < 8; $y++) {
         for ($x = 0; $x < 8; $x++) {
@@ -11,168 +12,256 @@ function reset_session() {
         }
     }
 
+    $board[3][3] = 2;
+    $board[4][4] = 2;
+    $board[3][4] = 1;
+    $board[4][3] = 1;
 
-    // 初期配置
-    $board[3][3] = 2; // 白
-    $board[4][4] = 2; // 白
-    $board[3][4] = 1; // 黒
-    $board[4][3] = 1; // 黒
-    $_SESSION['board'] = $board;
+    return $board;
 }
 
-// 盤面初期化（全部空）
-if(!isset($_SESSION["board"])){
-    reset_session();
-}
-if(!isset($_SESSION["player"])){
-    $_SESSION["player"] = 1; // 黒からスタート
+// =====================
+// 新規ゲーム作成
+// =====================
+if (!isset($_GET['game_id'])) {
+
+    $board = createInitialBoard();
+
+    $stmt = $pdo->prepare("
+        INSERT INTO games (board, player)
+        VALUES (:board, 1)
+    ");
+
+    $stmt->execute([
+        ':board' => json_encode($board)
+    ]);
+
+    $gameId = $pdo->lastInsertId();
+
+    header("Location: ?game_id=$gameId&color=1");
+    exit;
 }
 
-// 盤面とプレイヤーをセッションから取得
-$player = $_SESSION["player"];
-$board = $_SESSION['board'];
+// =====================
+// ゲーム取得
+// =====================
+$gameId = $_GET['game_id'];
+$myColor = $_GET['color'] ?? 1;
 
-// POST受信
+$stmt = $pdo->prepare("SELECT * FROM games WHERE id = :id");
+$stmt->execute([':id' => $gameId]);
+$game = $stmt->fetch();
+
+$board = json_decode($game['board'], true);
+$player = $game['player'];
+
+// =====================
+// POST処理（リセット優先）
+// =====================
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+
+    // リセット
+    if (isset($_POST['delete'])) {
+        $board = createInitialBoard();
+
+        $stmt = $pdo->prepare("
+            UPDATE games
+            SET board = :board, player = 1
+            WHERE id = :id
+        ");
+
+        $stmt->execute([
+            ':board' => json_encode($board),
+            ':id' => $gameId
+        ]);
+
+        header("Location: ?game_id=$gameId&color=$myColor");
+        exit;
+    }
+
+    // ターンチェック
+    if ($player != $myColor) {
+        exit("相手のターンです");
+    }
+
     $x = $_POST['x'];
     $y = $_POST['y'];
 
-    $player = $_SESSION["player"];// 現在のプレイヤーを取得
+    if (canPlace($board, $x, $y, $player)) {
 
-    if (canPlace($board, $x, $y, $player) ) {
         $board[$y][$x] = $player;
-
         reverseStones($board, $x, $y, $player);
 
-        $_SESSION["player"] = ($player === 1) ? 2 : 1; // 手番を交代
+        $nextPlayer = ($player === 1) ? 2 : 1;
+
+        // パス処理
+        if (!hasValidMove($board, $nextPlayer)) {
+            $nextPlayer = $player;
+        }
+
+        $stmt = $pdo->prepare("
+            UPDATE games
+            SET board = :board, player = :player
+            WHERE id = :id
+        ");
+
+        $stmt->execute([
+            ':board' => json_encode($board),
+            ':player' => $nextPlayer,
+            ':id' => $gameId
+        ]);
     }
 
-    $_SESSION['board'] = $board;
+    header("Location: ?game_id=$gameId&color=$myColor");
+    exit;
 }
 
-// 石を反転させる関数
+// =====================
+// ゲーム終了判定
+// =====================
+$game_over = !hasValidMove($board, 1) && !hasValidMove($board, 2);
+
+// =====================
+// 関数群
+// =====================
 function reverseStones(&$board, $x, $y, $player) {
     $directions = [
-        [-1, -1], [0, -1], [1, -1],
-        [-1,  0],          [1,  0],
-        [-1,  1], [0,  1], [1,  1],
+        [-1,-1],[0,-1],[1,-1],
+        [-1,0],[1,0],
+        [-1,1],[0,1],[1,1]
     ];
 
     $opponent = ($player === 1) ? 2 : 1;
 
-    foreach ($directions as [$dx, $dy]) {
+    foreach ($directions as [$dx,$dy]) {
         $nx = $x + $dx;
         $ny = $y + $dy;
         $toFlip = [];
 
-        // 盤面内チェックしながら進む
         while ($nx >= 0 && $nx < 8 && $ny >= 0 && $ny < 8) {
-
             if ($board[$ny][$nx] === $opponent) {
-                $toFlip[] = [$nx, $ny];
-            }
-            elseif ($board[$ny][$nx] === $player) {
-                // 挟めたので反転
-                foreach ($toFlip as [$fx, $fy]) {
+                $toFlip[] = [$nx,$ny];
+            } elseif ($board[$ny][$nx] === $player) {
+                foreach ($toFlip as [$fx,$fy]) {
                     $board[$fy][$fx] = $player;
                 }
                 break;
-            }
-            else {
-                // 空マスなら終了（挟めない）
+            } else {
                 break;
             }
-
             $nx += $dx;
             $ny += $dy;
         }
     }
 }
 
-// 石を置けるかの判定関数
 function canPlace($board, $x, $y, $player) {
     if ($board[$y][$x] !== 0) return false;
 
     $directions = [
-        [-1, -1], [0, -1], [1, -1],
-        [-1,  0],          [1,  0],
-        [-1,  1], [0,  1], [1,  1],
+        [-1,-1],[0,-1],[1,-1],
+        [-1,0],[1,0],
+        [-1,1],[0,1],[1,1]
     ];
 
     $opponent = ($player === 1) ? 2 : 1;
 
-    foreach ($directions as [$dx, $dy]) {
+    foreach ($directions as [$dx,$dy]) {
         $nx = $x + $dx;
         $ny = $y + $dy;
-        $foundOpponent = false;
+        $found = false;
 
         while ($nx >= 0 && $nx < 8 && $ny >= 0 && $ny < 8) {
-
             if ($board[$ny][$nx] === $opponent) {
-                $foundOpponent = true;
-            }
-            elseif ($board[$ny][$nx] === $player) {
-                if ($foundOpponent) return true;
+                $found = true;
+            } elseif ($board[$ny][$nx] === $player) {
+                if ($found) return true;
+                break;
+            } else {
                 break;
             }
-            else {
-                break;
-            }
-
             $nx += $dx;
             $ny += $dy;
         }
     }
-
     return false;
 }
 
-// 初期化処理
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete']) ){
-    reset_session();
-    header('Location: ' . $_SERVER['REQUEST_URI']);
+function hasValidMove($board, $player) {
+    for ($y=0;$y<8;$y++){
+        for ($x=0;$x<8;$x++){
+            if (canPlace($board,$x,$y,$player)) return true;
+        }
+    }
+    return false;
+}
+
+function countStones($board) {
+    $b=0;$w=0;
+    for ($y=0;$y<8;$y++){
+        for ($x=0;$x<8;$x++){
+            if ($board[$y][$x]===1) $b++;
+            if ($board[$y][$x]===2) $w++;
+        }
+    }
+    return [$b,$w];
 }
 ?>
 
 <!DOCTYPE html>
 <html>
 <head>
-    <title>オセロゲーム</title>
+    <title>Reversi</title>
 </head>
 <body>
-    <h1>オセロゲーム</h1>
-    <form method="POST" action="">
-        <button type="submit" name="delete" onclick="return confirm('リセットしますか？')">リセット</button>
-    </form>
-    <table border="1">
-        <?php for ($y = 0; $y < 8; $y++): ?>
-            <tr>
-                <?php for ($x = 0; $x < 8; $x++): ?>
-                    <td data-x="<?= $x ?>" 
-                        data-y="<?= $y ?>" 
-                        class="cell"
-                        style="width:50px;height:50px;text-align:center;cursor:pointer;"
-                    >
-                        <?php if ($board[$y][$x] == 1): ?>
-                            ⚫
-                        <?php elseif ($board[$y][$x] == 2): ?>
-                            ⚪
-                        <?php endif; ?>
-                    </td>
-                <?php endfor; ?>
-            </tr>
-        <?php endfor; ?>
-    </table>
 
-    <p>
-        現在のターン：
-            <?php if ($_SESSION['player'] === 1): ?>
-                ⚫ 黒
-            <?php else: ?>
-                ⚪ 白
-            <?php endif; ?>
-    </p>
-<script src="../js/main.js"></script>
+<h1>Reversi</h1>
+
+<form method="POST">
+    <button name="delete">リセット</button>
+</form>
+
+<table border="1">
+<?php for ($y=0;$y<8;$y++): ?>
+<tr>
+<?php for ($x=0;$x<8;$x++): ?>
+<td class="cell" data-x="<?= $x ?>" data-y="<?= $y ?>" style="width:50px;height:50px;text-align:center;">
+<?php if ($board[$y][$x]==1): ?>⚫
+<?php elseif ($board[$y][$x]==2): ?>⚪
+<?php endif; ?>
+</td>
+<?php endfor; ?>
+</tr>
+<?php endfor; ?>
+</table>
+
+<?php if ($game_over): ?>
+<?php list($b,$w)=countStones($board); ?>
+<p>ゲームオーバー</p>
+<p>⚫<?= $b ?> / ⚪<?= $w ?></p>
+<?php endif; ?>
+
+<p>現在のターン：<?= $player==1?'⚫黒':'⚪白' ?></p>
+
+<script>
+const gameId = <?= $gameId ?>;
+const myColor = <?= $myColor ?>;
+
+document.querySelectorAll('.cell').forEach(cell=>{
+    cell.addEventListener('click',()=>{
+        const x=cell.dataset.x;
+        const y=cell.dataset.y;
+
+        fetch(`?game_id=${gameId}&color=${myColor}`,{
+            method:'POST',
+            headers:{'Content-Type':'application/x-www-form-urlencoded'},
+            body:`x=${x}&y=${y}`
+        }).then(()=>location.reload());
+    });
+});
+
+setInterval(()=>location.reload(),2000);
+</script>
 
 </body>
 </html>
